@@ -1,0 +1,140 @@
+/**
+ * ============================================================================
+ * BACKEND GOOGLE APPS SCRIPT (REST API) UNTUK PKY2-G
+ * ============================================================================
+ * Cara Penggunaan:
+ * 1. Buat Google Spreadsheet baru.
+ * 2. Klik menu Ekstensi -> Apps Script.
+ * 3. Salin seluruh kode ini ke file Code.gs, lalu Simpan.
+ * 4. Jalankan fungsi `setupSheets()` satu kali untuk membuat semua sheet otomatis.
+ * 5. Klik Deploy -> New deployment -> pilih jenis "Web app":
+ *    - Execute as: Me
+ *    - Who has access: Anyone
+ * 6. Salin URL Web App yang dihasilkan, lalu tempel di menu Pengaturan API di aplikasi web.
+ */
+
+const SHEETS_SCHEMA = {
+  Guru: ['ID Guru', 'Nama Guru', 'Username', 'Password', 'Mapel'],
+  Siswa: ['NIS', 'Nama', 'Kelas', 'Jenis Kelamin'],
+  Kelas: ['ID', 'Nama Kelas', 'Wali Kelas'],
+  Mapel: ['ID', 'Nama Mata Pelajaran'],
+  Presensi: ['Timestamp', 'Tanggal', 'Guru', 'Mapel', 'Kelas', 'Pertemuan', 'Nama Siswa', 'Status', 'Catatan'],
+  Nilai: ['Timestamp', 'Guru', 'Mapel', 'Kelas', 'Jenis Penilaian', 'Nama Penilaian', 'Nama Siswa', 'Nilai'],
+  Jurnal: ['Timestamp', 'Tanggal', 'Jam', 'Guru', 'Mapel', 'Kelas', 'Materi', 'Tujuan Pembelajaran', 'Aktivitas', 'Metode', 'Media', 'Refleksi', 'Catatan', 'Status']
+};
+
+/**
+ * Membuat seluruh sheet beserta header kolom secara otomatis.
+ */
+function setupSheets() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(SHEETS_SCHEMA).forEach(name => {
+    let sheet = ss.getSheetByName(name);
+    if (!sheet) {
+      sheet = ss.insertSheet(name);
+      sheet.appendRow(SHEETS_SCHEMA[name]);
+      sheet.getRange(1, 1, 1, SHEETS_SCHEMA[name].length).setFontWeight('bold').setBackground('#7f1d1d').setFontColor('#ffffff');
+    }
+  });
+}
+
+/**
+ * Handler GET (Membaca data dari Sheet)
+ * Contoh: ?sheet=Presensi
+ */
+function doGet(e) {
+  try {
+    const sheetName = e.parameter.sheet || 'Presensi';
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet) return jsonResponse({ status: 'error', message: 'Sheet tidak ditemukan: ' + sheetName });
+
+    const values = sheet.getDataRange().getValues();
+    if (values.length < 2) return jsonResponse({ status: 'success', data: [] });
+
+    const headers = values[0];
+    const data = values.slice(1).map((row, idx) => {
+      const obj = { _row: idx + 2 };
+      headers.forEach((h, i) => obj[h] = row[i]);
+      return obj;
+    });
+
+    return jsonResponse({ status: 'success', data: data });
+  } catch (err) {
+    return jsonResponse({ status: 'error', message: err.toString() });
+  }
+}
+
+/**
+ * Handler POST (CREATE, CREATE_BATCH, UPDATE, DELETE)
+ */
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    const { action, sheet: sheetName, data } = body;
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      setupSheets();
+      sheet = ss.getSheetByName(sheetName);
+    }
+
+    const headers = SHEETS_SCHEMA[sheetName];
+    if (action === 'CREATE') {
+      const row = mapObjectToRow(sheetName, data);
+      sheet.appendRow(row);
+      return jsonResponse({ status: 'success', message: 'Data berhasil disimpan' });
+    }
+
+    if (action === 'CREATE_BATCH' && Array.isArray(data)) {
+      const rows = data.map(item => mapObjectToRow(sheetName, item));
+      if (rows.length > 0) {
+        sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+      }
+      return jsonResponse({ status: 'success', message: 'Data batch berhasil disimpan' });
+    }
+
+    if (action === 'UPDATE' && data._row) {
+      const row = mapObjectToRow(sheetName, data);
+      sheet.getRange(Number(data._row), 1, 1, headers.length).setValues([row]);
+      return jsonResponse({ status: 'success', message: 'Data berhasil diperbarui' });
+    }
+
+    if (action === 'DELETE' && data._row) {
+      sheet.deleteRow(Number(data._row));
+      return jsonResponse({ status: 'success', message: 'Data berhasil dihapus' });
+    }
+
+    return jsonResponse({ status: 'error', message: 'Aksi tidak dikenali: ' + action });
+  } catch (err) {
+    return jsonResponse({ status: 'error', message: err.toString() });
+  }
+}
+
+function mapObjectToRow(sheetName, d) {
+  const ts = d.timestamp || new Date().toLocaleString('id-ID');
+  switch (sheetName) {
+    case 'Presensi':
+      return [ts, d.tanggal, d.guru, d.mapel, d.kelas, d.pertemuan, d.siswa, d.status, d.catatan || ''];
+    case 'Nilai':
+      return [ts, d.guru, d.mapel, d.kelas, d.jenis, d.namaPenilaian, d.siswa, d.nilai];
+    case 'Jurnal':
+      return [ts, d.tanggal, d.jam, d.guru, d.mapel, d.kelas, d.materi, d.tujuan, d.aktivitas, d.metode, d.media, d.refleksi || '', d.catatan || '', d.status];
+    case 'Guru':
+      return [d.id, d.nama, d.username, d.password, d.mapel];
+    case 'Siswa':
+      return [d.nis, d.nama, d.kelas, d.jk];
+    case 'Kelas':
+      return [d.id, d.nama, d.wali];
+    case 'Mapel':
+      return [d.id, d.nama];
+    default:
+      return Object.values(d);
+  }
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
